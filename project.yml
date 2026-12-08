@@ -1,0 +1,46 @@
+name: MCPEProxy
+options:
+  bundleIdPrefix: com.guigui
+  deploymentTarget:
+    iOS: "15.0"
+
+targets:
+  MCPEProxy:
+    type: application
+    platform: iOS
+    sources:
+      - MCPEProxy.m
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.guigui.MCPEProxy
+        PRODUCT_NAME: MCPEProxy
+        GENERATE_INFOPLIST_FILE: YES
+        INFOPLIST_KEY_CFBundleDisplayName: MCPEProxy
+        TARGETED_DEVICE_FAMILY: "1,2"
+        IPHONEOS_DEPLOYMENT_TARGET: "15.0"
+    dependencies:
+      - target: MCPEPacketTunnel
+        embed: true
+
+  MCPEPacketTunnel:
+    type: app-extension
+    platform: iOS
+    sources:
+      - PacketTunnelProvider.m
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.guigui.MCPEProxy.PacketTunnel
+        PRODUCT_NAME: MCPEPacketTunnel
+        GENERATE_INFOPLIST_FILE: YES
+        INFOPLIST_KEY_NSExtension:
+          NSExtensionPointIdentifier: com.apple.networkextension.packet-tunnel
+          NSExtensionPrincipalClass: PacketTunnelProvider
+        APPLICATION_EXTENSION_API_ONLY: YES
+        IPHONEOS_DEPLOYMENT_TARGET: "15.0"
+
+schemes:
+  MCPEProxy:
+    build:
+      targets:
+        MCPEProxy: all
+        MCPEPacketTunnel: all
