@@ -19,7 +19,7 @@
 
 @interface PacketTunnelProvider : NEPacketTunnelProvider
 @property(nonatomic, strong) dispatch_queue_t workQueue;
-@property(nonatomic, strong) NWConnection *gatewayConnection;
+@property(nonatomic, strong) NWUDPSession *gatewaySession;
 @property(nonatomic, assign) BOOL stopping;
 @end
 
@@ -86,21 +86,31 @@
                   subnetMasks:@[@"255.255.255.0"]];
 
     NEIPv4Route *route =
-        [NEIPv4Route routeWithDestinationAddress:gameIP
-                                      subnetMask:@"255.255.255.255"];
+        [[NEIPv4Route alloc] initWithDestinationAddress:gameIP
+                                             subnetMask:@"255.255.255.255"];
 
     ipv4.includedRoutes = @[route];
 
     settings.IPv4Settings = ipv4;
     settings.MTU = @1280;
 
-    NWEndpoint *endpoint =
-        [NWEndpoint endpointWithHost:host
-                                port:[NWEndpoint.Port
-                                    portWithInteger:portNumber.integerValue]];
+    NWHostEndpoint *endpoint =
+        [NWHostEndpoint endpointWithHostname:host
+                                        port:portNumber.stringValue];
+
+    self.gatewaySession =
+        [self createUDPSessionToEndpoint:endpoint
+                            fromEndpoint:nil];
+
+    [self.gatewaySession setReadHandler:^(NSArray<NSData *> *datagrams) {
+        for (NSData *datagram in datagrams) {
+            NSLog(@"[MCPEProxy] Gateway recebeu %lu bytes",
+                  (unsigned long)datagram.length);
+        }
+    } maxDatagrams:32];
 
     NWParameters *parameters = [NWParameters UDP];
-
+    
     self.gatewayConnection =
         [[NWConnection alloc] initWithEndpoint:endpoint
                                     parameters:parameters];
@@ -186,10 +196,12 @@
         [frame appendBytes:&len length:2];
         [frame appendData:packet];
 
-        [self.gatewayConnection sendContent:frame
-                                      completion:NWConnectionSendCompletionContentProcessed(^(NSError * _Nullable error) {
-            if (error) NSLog(@"[MCPEProxy] gateway send error: %@", error);
-        })];
+        [self.gatewaySession writeDatagram:frame
+                     completionHandler:^(NSError * _Nullable error) {
+            if (error) {
+                NSLog(@"[MCPEProxy] Erro ao enviar datagrama: %@", error);
+            }
+        }];
     }];
 
     [self.packetFlow readPacketsWithCompletionHandler:^(NSArray<NSData *> *next,
@@ -201,8 +213,8 @@
 - (void)stopTunnelWithReason:(NEProviderStopReason)reason
            completionHandler:(void (^)(void))completionHandler {
     self.stopping = YES;
-    [self.gatewayConnection cancel];
-    self.gatewayConnection = nil;
+    [self.gatewaySession cancel];
+    self.gatewaySession = nil;
     completionHandler();
 }
 
