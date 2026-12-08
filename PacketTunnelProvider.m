@@ -11,9 +11,11 @@
 //   must be implemented before sending traffic over an untrusted network.
 //
 
+#import <Foundation/Foundation.h>
 #import <NetworkExtension/NetworkExtension.h>
 #import <Network/Network.h>
 #import <arpa/inet.h>
+#import <stdint.h>
 
 @interface PacketTunnelProvider : NEPacketTunnelProvider
 @property(nonatomic, strong) dispatch_queue_t workQueue;
