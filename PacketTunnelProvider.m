@@ -1,39 +1,52 @@
+
 //
 // PacketTunnelProvider.m
-// Target: Network Extension > Packet Tunnel Provider
+// Target: MCPEPacketTunnel
 //
-// IMPORTANT:
-// - This extension requires Apple's com.apple.developer.networking.networkextension
-//   entitlement (packet-tunnel-provider). Ordinary AltStore signing does not grant it.
-// - This is a routing/inspection scaffold, not a production VPN gateway.
-// - It routes one configured IPv4 destination only; it does not handle IPv6 or DNS.
-// - A real remote gateway protocol, authentication, encryption and replay protection
-//   must be implemented before sending traffic over an untrusted network.
+// Objective-C / NetworkExtension
+//
+// Transporte MCP1:
+//   [4 bytes: "MCP1"]
+//   [1 byte: AF_INET]
+//   [2 bytes: tamanho do pacote IPv4, network byte order]
+//   [N bytes: pacote IPv4 original]
+//
+// Este código é um protótipo de túnel UDP.
+// O gateway remoto precisa implementar o mesmo formato MCP1.
 //
 
 #import <Foundation/Foundation.h>
 #import <NetworkExtension/NetworkExtension.h>
-#import <Network/Network.h>
 #import <arpa/inet.h>
 #import <stdint.h>
+#import <string.h>
 
 @interface PacketTunnelProvider : NEPacketTunnelProvider
+
 @property(nonatomic, strong) dispatch_queue_t workQueue;
 @property(nonatomic, strong) NWUDPSession *gatewaySession;
 @property(nonatomic, assign) BOOL stopping;
+
+@property(nonatomic, copy) NSString *gameServerIPv4;
+@property(nonatomic, copy) NSString *tunnelIPv4;
+
 @end
 
+
 @implementation PacketTunnelProvider
+
+#pragma mark - Startup
 
 - (void)startTunnelWithOptions:(NSDictionary<NSString *, NSObject *> *)options
              completionHandler:(void (^)(NSError * _Nullable error))completionHandler {
 
     self.workQueue = dispatch_queue_create(
-        "com.example.mcpeproxy.tunnel",
+        "com.guigui.mcpeproxy.tunnel",
         DISPATCH_QUEUE_SERIAL
     );
 
     self.stopping = NO;
+    self.tunnelIPv4 = @"10.77.0.2";
 
     NETunnelProviderProtocol *proto =
         (NETunnelProviderProtocol *)self.protocolConfiguration;
@@ -44,37 +57,48 @@
     NSNumber *portNumber = cfg[@"remotePort"];
     NSString *gameIP = cfg[@"gameServerIPv4"];
 
-    if (host.length == 0 || portNumber == nil || gameIP.length == 0) {
+    if (host.length == 0 ||
+        portNumber == nil ||
+        gameIP.length == 0) {
+
         completionHandler([NSError errorWithDomain:@"MCPEProxy"
                                                code:1
                                            userInfo:@{
             NSLocalizedDescriptionKey:
                 @"Configure remoteHost, remotePort e gameServerIPv4."
         }]);
+
         return;
     }
 
-    if (portNumber.integerValue < 1 || portNumber.integerValue > 65535) {
-        completionHandler([NSError errorWithDomain:@"MCPEProxy"
-                                               code:3
-                                           userInfo:@{
-            NSLocalizedDescriptionKey:
-                @"A porta UDP precisa estar entre 1 e 65535."
-        }]);
-        return;
-    }
+    if (portNumber.integerValue < 1 ||
+        portNumber.integerValue > 65535) {
 
-    struct in_addr parsed;
-
-    if (inet_pton(AF_INET, gameIP.UTF8String, &parsed) != 1) {
         completionHandler([NSError errorWithDomain:@"MCPEProxy"
                                                code:2
                                            userInfo:@{
             NSLocalizedDescriptionKey:
-                @"gameServerIPv4 precisa ser um IPv4 literal."
+                @"A porta UDP precisa estar entre 1 e 65535."
         }]);
+
         return;
     }
+
+    struct in_addr parsedGameIP;
+
+    if (inet_pton(AF_INET, gameIP.UTF8String, &parsedGameIP) != 1) {
+
+        completionHandler([NSError errorWithDomain:@"MCPEProxy"
+                                               code:3
+                                           userInfo:@{
+            NSLocalizedDescriptionKey:
+                @"gameServerIPv4 precisa ser um IPv4 válido."
+        }]);
+
+        return;
+    }
+
+    self.gameServerIPv4 = gameIP;
 
     NEPacketTunnelNetworkSettings *settings =
         [[NEPacketTunnelNetworkSettings alloc]
@@ -82,139 +106,394 @@
 
     NEIPv4Settings *ipv4 =
         [[NEIPv4Settings alloc]
-            initWithAddresses:@[@"10.77.0.2"]
+            initWithAddresses:@[self.tunnelIPv4]
                   subnetMasks:@[@"255.255.255.0"]];
 
     NEIPv4Route *route =
-        [[NEIPv4Route alloc] initWithDestinationAddress:gameIP
-                                             subnetMask:@"255.255.255.255"];
+        [[NEIPv4Route alloc]
+            initWithDestinationAddress:gameIP
+                             subnetMask:@"255.255.255.255"];
 
     ipv4.includedRoutes = @[route];
 
     settings.IPv4Settings = ipv4;
     settings.MTU = @1280;
 
-    NWHostEndpoint *endpoint =
-        [NWHostEndpoint endpointWithHostname:host
-                                        port:portNumber.stringValue];
-
-    self.gatewaySession =
-        [self createUDPSessionToEndpoint:endpoint
-                            fromEndpoint:nil];
-
-    [self.gatewaySession setReadHandler:^(NSArray<NSData *> *datagrams) {
-        for (NSData *datagram in datagrams) {
-            NSLog(@"[MCPEProxy] Gateway recebeu %lu bytes",
-                  (unsigned long)datagram.length);
-        }
-    } maxDatagrams:32];
-
-    NWParameters *parameters = [NWParameters UDP];
-    
-    self.gatewayConnection =
-        [[NWConnection alloc] initWithEndpoint:endpoint
-                                    parameters:parameters];
-
-    __weak typeof(self) weakSelf = self;
-
-    self.gatewayConnection.stateUpdateHandler =
-        ^(NWConnectionState state, NSError * _Nullable error) {
-
-            __strong typeof(weakSelf) strongSelf = weakSelf;
-
-            if (!strongSelf) {
-                return;
-            }
-
-            switch (state) {
-
-                case NWConnectionStateReady:
-                    NSLog(@"[MCPEProxy] Gateway UDP conectado.");
-
-                    [strongSelf.packetFlow
-                        readPacketsWithCompletionHandler:
-                        ^(NSArray<NSData *> *packets,
-                          NSArray<NSNumber *> *protocols) {
-
-                            [strongSelf handlePackets:packets
-                                            protocols:protocols];
-                        }];
-                    break;
-
-                case NWConnectionStateFailed:
-                    NSLog(@"[MCPEProxy] Gateway falhou: %@", error);
-
-                    if (!strongSelf.stopping) {
-                        [strongSelf cancelTunnelWithError:error];
-                    }
-                    break;
-
-                case NWConnectionStateCancelled:
-                    NSLog(@"[MCPEProxy] Gateway cancelado.");
-                    break;
-
-                default:
-                    break;
-            }
-        };
-
-    [self.gatewayConnection startWithQueue:self.workQueue];
-
     [self applyNetworkSettings:settings
              completionHandler:^(NSError * _Nullable error) {
 
         if (error) {
-            NSLog(@"[MCPEProxy] Erro nas configurações: %@", error);
 
-            [self.gatewayConnection cancel];
+            NSLog(@"[MCPEProxy] Erro nas configurações: %@", error);
 
             completionHandler(error);
             return;
         }
 
         NSLog(@"[MCPEProxy] Configurações de rede aplicadas.");
+
+        NWHostEndpoint *endpoint =
+            [NWHostEndpoint endpointWithHostname:host
+                                            port:portNumber.stringValue];
+
+        self.gatewaySession =
+            [self createUDPSessionToEndpoint:endpoint
+                                fromEndpoint:nil];
+
+        if (!self.gatewaySession) {
+
+            NSError *sessionError =
+                [NSError errorWithDomain:@"MCPEProxy"
+                                    code:4
+                                userInfo:@{
+                    NSLocalizedDescriptionKey:
+                        @"Não foi possível criar a sessão UDP."
+                }];
+
+            completionHandler(sessionError);
+            return;
+        }
+
+        __weak typeof(self) weakSelf = self;
+
+        [self.gatewaySession setReadHandler:
+            ^(NSArray<NSData *> *datagrams) {
+
+            __strong typeof(weakSelf) strongSelf = weakSelf;
+
+            if (!strongSelf || strongSelf.stopping) {
+                return;
+            }
+
+            [strongSelf handleIncomingDatagrams:datagrams];
+
+        } maxDatagrams:32];
+
+        NSLog(@"[MCPEProxy] Sessão UDP criada.");
+
+        completionHandler(nil);
+
+        [self startPacketReading];
     }];
 }
 
-- (void)handlePackets:(NSArray<NSData *> *)packets
-            protocols:(NSArray<NSNumber *> *)protocols {
-    if (self.stopping) return;
 
-    [packets enumerateObjectsUsingBlock:^(NSData *packet, NSUInteger idx, BOOL *stop) {
-        sa_family_t family = protocols[idx].intValue;
-        if (family != AF_INET || packet.length < 20) return;
+#pragma mark - Outgoing packets
 
-        const uint8_t *b = packet.bytes;
-        if ((b[0] >> 4) != 4 || b[9] != IPPROTO_UDP) return;
+- (void)startPacketReading {
 
-        // Lab framing only: "MCP1" + family(1) + payload length(2) + raw IP packet.
-        // Not authenticated/encrypted. Do not expose this protocol to the Internet.
-        NSMutableData *frame = [NSMutableData dataWithBytes:"MCP1" length:4];
-        uint8_t fam = (uint8_t)AF_INET;
-        uint16_t len = htons((uint16_t)MIN(packet.length, UINT16_MAX));
-        [frame appendBytes:&fam length:1];
-        [frame appendBytes:&len length:2];
+    if (self.stopping) {
+        return;
+    }
+
+    __weak typeof(self) weakSelf = self;
+
+    [self.packetFlow readPacketsWithCompletionHandler:
+        ^(NSArray<NSData *> *packets,
+          NSArray<NSNumber *> *protocols) {
+
+        __strong typeof(weakSelf) strongSelf = weakSelf;
+
+        if (!strongSelf || strongSelf.stopping) {
+            return;
+        }
+
+        [strongSelf handleOutgoingPackets:packets
+                                protocols:protocols];
+
+    }];
+}
+
+
+- (void)handleOutgoingPackets:(NSArray<NSData *> *)packets
+                    protocols:(NSArray<NSNumber *> *)protocols {
+
+    if (self.stopping || !self.gatewaySession) {
+        return;
+    }
+
+    NSUInteger count = MIN(packets.count, protocols.count);
+
+    for (NSUInteger i = 0; i < count; i++) {
+
+        NSData *packet = packets[i];
+
+        sa_family_t family = (sa_family_t)protocols[i].intValue;
+
+        if (family != AF_INET) {
+            continue;
+        }
+
+        if (![self isValidIPv4UDPPacket:packet
+                         expectedSource:self.tunnelIPv4
+                    expectedDestination:self.gameServerIPv4]) {
+
+            continue;
+        }
+
+        if (packet.length > UINT16_MAX) {
+            continue;
+        }
+
+        NSMutableData *frame =
+            [NSMutableData dataWithBytes:"MCP1" length:4];
+
+        uint8_t packetFamily = (uint8_t)AF_INET;
+
+        uint16_t packetLength =
+            htons((uint16_t)packet.length);
+
+        [frame appendBytes:&packetFamily length:1];
+        [frame appendBytes:&packetLength length:2];
         [frame appendData:packet];
 
         [self.gatewaySession writeDatagram:frame
-                     completionHandler:^(NSError * _Nullable error) {
+                         completionHandler:
+            ^(NSError * _Nullable error) {
+
             if (error) {
-                NSLog(@"[MCPEProxy] Erro ao enviar datagrama: %@", error);
+
+                NSLog(@"[MCPEProxy] Erro ao enviar pacote: %@",
+                      error);
             }
         }];
-    }];
+    }
 
-    [self.packetFlow readPacketsWithCompletionHandler:^(NSArray<NSData *> *next,
-                                                        NSArray<NSNumber *> *nextProtocols) {
-        [self handlePackets:next protocols:nextProtocols];
-    }];
+    [self startPacketReading];
 }
+
+
+#pragma mark - Incoming datagrams
+
+- (void)handleIncomingDatagrams:(NSArray<NSData *> *)datagrams {
+
+    if (self.stopping) {
+        return;
+    }
+
+    for (NSData *datagram in datagrams) {
+
+        if (self.stopping) {
+            return;
+        }
+
+        NSData *packet =
+            [self decodeMCP1Frame:datagram];
+
+        if (!packet) {
+            NSLog(@"[MCPEProxy] Datagrama MCP1 inválido.");
+            continue;
+        }
+
+        BOOL written =
+            [self.packetFlow writePackets:@[packet]
+                             withProtocols:@[@(AF_INET)]];
+
+        if (!written) {
+
+            NSLog(@"[MCPEProxy] Falha ao reinjetar pacote IPv4.");
+            continue;
+        }
+
+        NSLog(@"[MCPEProxy] Pacote reinjetado: %lu bytes.",
+              (unsigned long)packet.length);
+    }
+}
+
+
+#pragma mark - MCP1 validation
+
+- (NSData *)decodeMCP1Frame:(NSData *)frame {
+
+    const NSUInteger headerLength = 7;
+
+    if (!frame || frame.length < headerLength) {
+        return nil;
+    }
+
+    const uint8_t *bytes = frame.bytes;
+
+    // Magic bytes: MCP1
+
+    if (memcmp(bytes, "MCP1", 4) != 0) {
+        return nil;
+    }
+
+    // IPv4 family
+
+    if (bytes[4] != (uint8_t)AF_INET) {
+        return nil;
+    }
+
+    // Declared packet length
+
+    uint16_t networkLength = 0;
+
+    memcpy(&networkLength, bytes + 5, sizeof(networkLength));
+
+    uint16_t declaredLength = ntohs(networkLength);
+
+    if (declaredLength < 20 ||
+        declaredLength > UINT16_MAX) {
+
+        return nil;
+    }
+
+    if (frame.length != headerLength + declaredLength) {
+        return nil;
+    }
+
+    NSData *packet =
+        [frame subdataWithRange:
+            NSMakeRange(headerLength, declaredLength)];
+
+    // Validate the actual IPv4/UDP packet.
+
+    if (![self isValidIPv4UDPPacket:packet
+                     expectedSource:self.gameServerIPv4
+                expectedDestination:self.tunnelIPv4]) {
+
+        return nil;
+    }
+
+    return packet;
+}
+
+
+#pragma mark - IPv4 / UDP validation
+
+- (BOOL)isValidIPv4UDPPacket:(NSData *)packet
+              expectedSource:(NSString *)expectedSource
+         expectedDestination:(NSString *)expectedDestination {
+
+    if (!packet || packet.length < 28) {
+        return NO;
+    }
+
+    const uint8_t *bytes = packet.bytes;
+
+    // IPv4 version
+
+    uint8_t version = bytes[0] >> 4;
+
+    if (version != 4) {
+        return NO;
+    }
+
+    // IPv4 header length
+
+    NSUInteger headerLength =
+        (NSUInteger)(bytes[0] & 0x0F) * 4;
+
+    if (headerLength < 20 ||
+        headerLength > packet.length - 8) {
+
+        return NO;
+    }
+
+    // Total IPv4 packet length
+
+    uint16_t networkTotalLength = 0;
+
+    memcpy(&networkTotalLength,
+           bytes + 2,
+           sizeof(networkTotalLength));
+
+    uint16_t totalLength = ntohs(networkTotalLength);
+
+    if (totalLength != packet.length ||
+        totalLength < headerLength + 8) {
+
+        return NO;
+    }
+
+    // UDP protocol
+
+    if (bytes[9] != IPPROTO_UDP) {
+        return NO;
+    }
+
+    // Reject fragmented IPv4 packets.
+    // Fragment reassembly is not implemented here.
+
+    uint16_t fragmentField = 0;
+
+    memcpy(&fragmentField,
+           bytes + 6,
+           sizeof(fragmentField));
+
+    fragmentField = ntohs(fragmentField);
+
+    if ((fragmentField & 0x3FFF) != 0) {
+        return NO;
+    }
+
+    // UDP length
+
+    uint16_t networkUDPLength = 0;
+
+    memcpy(&networkUDPLength,
+           bytes + headerLength + 4,
+           sizeof(networkUDPLength));
+
+    uint16_t udpLength = ntohs(networkUDPLength);
+
+    if (udpLength != totalLength - headerLength ||
+        udpLength < 8) {
+
+        return NO;
+    }
+
+    // Expected source and destination addresses
+
+    struct in_addr sourceAddress;
+    struct in_addr destinationAddress;
+
+    if (inet_pton(AF_INET,
+                  expectedSource.UTF8String,
+                  &sourceAddress) != 1) {
+
+        return NO;
+    }
+
+    if (inet_pton(AF_INET,
+                  expectedDestination.UTF8String,
+                  &destinationAddress) != 1) {
+
+        return NO;
+    }
+
+    if (memcmp(bytes + 12,
+               &sourceAddress.s_addr,
+               sizeof(sourceAddress.s_addr)) != 0) {
+
+        return NO;
+    }
+
+    if (memcmp(bytes + 16,
+               &destinationAddress.s_addr,
+               sizeof(destinationAddress.s_addr)) != 0) {
+
+        return NO;
+    }
+
+    return YES;
+}
+
+
+#pragma mark - Shutdown
 
 - (void)stopTunnelWithReason:(NEProviderStopReason)reason
            completionHandler:(void (^)(void))completionHandler {
+
     self.stopping = YES;
+
     [self.gatewaySession cancel];
     self.gatewaySession = nil;
+
+    NSLog(@"[MCPEProxy] Túnel encerrado. Motivo: %ld",
+          (long)reason);
+
     completionHandler();
 }
 
