@@ -1,0 +1,49 @@
+name: Build MCPEProxy
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - main
+
+jobs:
+  build:
+    runs-on: macos-15
+
+    steps:
+      - name: Baixar repositório
+        uses: actions/checkout@v4
+
+      - name: Instalar XcodeGen
+        run: brew install xcodegen
+
+      - name: Gerar projeto Xcode
+        run: xcodegen generate
+
+      - name: Compilar aplicativo e extensão
+        run: |
+          xcodebuild \
+            -project MCPEProxy.xcodeproj \
+            -scheme MCPEProxy \
+            -configuration Release \
+            -sdk iphoneos \
+            -derivedDataPath build \
+            CODE_SIGNING_ALLOWED=NO \
+            build
+
+      - name: Verificar extensão
+        run: |
+          APP="build/Build/Products/Release-iphoneos/MCPEProxy.app"
+          ls -la "$APP"
+          test -d "$APP/PlugIns/MCPEPacketTunnel.appex"
+
+      - name: Compactar aplicativo
+        run: |
+          cd build/Build/Products/Release-iphoneos
+          zip -r "$GITHUB_WORKSPACE/MCPEProxy-unsigned.zip" MCPEProxy.app
+
+      - name: Publicar artefato
+        uses: actions/upload-artifact@v4
+        with:
+          name: MCPEProxy-unsigned
+          path: MCPEProxy-unsigned.zip
