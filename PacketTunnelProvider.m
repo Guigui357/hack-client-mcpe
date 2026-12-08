@@ -25,13 +25,19 @@
 
 @implementation PacketTunnelProvider
 
-- (void)startTunnelWithOptions:(NSDictionary<NSString *,NSObject *> *)options
-             completionHandler:(void (^)(NSError * _Nullable))completionHandler {
-    self.workQueue = dispatch_queue_create("com.example.mcpeproxy.tunnel", DISPATCH_QUEUE_SERIAL);
+- (void)startTunnelWithOptions:(NSDictionary<NSString *, NSObject *> *)options
+             completionHandler:(void (^)(NSError * _Nullable error))completionHandler {
+
+    self.workQueue = dispatch_queue_create(
+        "com.example.mcpeproxy.tunnel",
+        DISPATCH_QUEUE_SERIAL
+    );
+
     self.stopping = NO;
 
     NETunnelProviderProtocol *proto =
         (NETunnelProviderProtocol *)self.protocolConfiguration;
+
     NSDictionary *cfg = proto.providerConfiguration ?: @{};
 
     NSString *host = cfg[@"remoteHost"];
@@ -41,62 +47,122 @@
     if (host.length == 0 || portNumber == nil || gameIP.length == 0) {
         completionHandler([NSError errorWithDomain:@"MCPEProxy"
                                                code:1
-                                           userInfo:@{NSLocalizedDescriptionKey:
-                                               @"Configure remoteHost, remotePort e gameServerIPv4."}]);
+                                           userInfo:@{
+            NSLocalizedDescriptionKey:
+                @"Configure remoteHost, remotePort e gameServerIPv4."
+        }]);
+        return;
+    }
+
+    if (portNumber.integerValue < 1 || portNumber.integerValue > 65535) {
+        completionHandler([NSError errorWithDomain:@"MCPEProxy"
+                                               code:3
+                                           userInfo:@{
+            NSLocalizedDescriptionKey:
+                @"A porta UDP precisa estar entre 1 e 65535."
+        }]);
         return;
     }
 
     struct in_addr parsed;
+
     if (inet_pton(AF_INET, gameIP.UTF8String, &parsed) != 1) {
         completionHandler([NSError errorWithDomain:@"MCPEProxy"
                                                code:2
-                                           userInfo:@{NSLocalizedDescriptionKey:
-                                               @"gameServerIPv4 precisa ser um IPv4 literal."}]);
+                                           userInfo:@{
+            NSLocalizedDescriptionKey:
+                @"gameServerIPv4 precisa ser um IPv4 literal."
+        }]);
         return;
     }
 
     NEPacketTunnelNetworkSettings *settings =
-        [[NEPacketTunnelNetworkSettings alloc] initWithTunnelRemoteAddress:host];
+        [[NEPacketTunnelNetworkSettings alloc]
+            initWithTunnelRemoteAddress:host];
 
     NEIPv4Settings *ipv4 =
-        [[NEIPv4Settings alloc] initWithAddresses:@[@"10.77.0.2"]
-                                     subnetMasks:@[@"255.255.255.0"]];
-    NEIPv4Route *route = [NEIPv4Route
-        routeWithDestinationAddress:gameIP
-                       subnetMask:@"255.255.255.255"];
+        [[NEIPv4Settings alloc]
+            initWithAddresses:@[@"10.77.0.2"]
+                  subnetMasks:@[@"255.255.255.0"]];
+
+    NEIPv4Route *route =
+        [NEIPv4Route routeWithDestinationAddress:gameIP
+                                      subnetMask:@"255.255.255.255"];
+
     ipv4.includedRoutes = @[route];
+
     settings.IPv4Settings = ipv4;
     settings.MTU = @1280;
 
-    NWEndpoint *endpoint = [NWEndpoint endpointWithHost:host
-                                                   port:[NWEndpoint.Port portWithInteger:portNumber.integerValue]];
-    self.gatewayConnection = [[NWConnection alloc] initWithEndpoint:endpoint
-                                                               parameters:[NWParameters UDP]];
+    NWEndpoint *endpoint =
+        [NWEndpoint endpointWithHost:host
+                                port:[NWEndpoint.Port
+                                    portWithInteger:portNumber.integerValue]];
+
+    NWParameters *parameters = [NWParameters UDP];
+
+    self.gatewayConnection =
+        [[NWConnection alloc] initWithEndpoint:endpoint
+                                    parameters:parameters];
 
     __weak typeof(self) weakSelf = self;
-    self.gatewayConnection.stateUpdateHandler = ^(NWConnectionState state, NSError *error) {
-        __strong typeof(weakSelf) self = weakSelf;
-        if (!self) return;
 
-        if (state == NWConnectionStateReady) {
-            [self.packetFlow readPacketsWithCompletionHandler:^(NSArray<NSData *> *packets,
-                                                                NSArray<NSNumber *> *protocols) {
-                [self handlePackets:packets protocols:protocols];
-            }];
-            completionHandler(nil);
-        } else if (state == NWConnectionStateFailed || state == NWConnectionStateCancelled) {
-            if (!self.stopping && error) {
-                [self cancelTunnelWithError:error];
+    self.gatewayConnection.stateUpdateHandler =
+        ^(NWConnectionState state, NSError * _Nullable error) {
+
+            __strong typeof(weakSelf) strongSelf = weakSelf;
+
+            if (!strongSelf) {
+                return;
             }
-        }
-    };
+
+            switch (state) {
+
+                case NWConnectionStateReady:
+                    NSLog(@"[MCPEProxy] Gateway UDP conectado.");
+
+                    [strongSelf.packetFlow
+                        readPacketsWithCompletionHandler:
+                        ^(NSArray<NSData *> *packets,
+                          NSArray<NSNumber *> *protocols) {
+
+                            [strongSelf handlePackets:packets
+                                            protocols:protocols];
+                        }];
+                    break;
+
+                case NWConnectionStateFailed:
+                    NSLog(@"[MCPEProxy] Gateway falhou: %@", error);
+
+                    if (!strongSelf.stopping) {
+                        [strongSelf cancelTunnelWithError:error];
+                    }
+                    break;
+
+                case NWConnectionStateCancelled:
+                    NSLog(@"[MCPEProxy] Gateway cancelado.");
+                    break;
+
+                default:
+                    break;
+            }
+        };
 
     [self.gatewayConnection startWithQueue:self.workQueue];
-    [self applyNetworkSettings:settings completionHandler:^(NSError * _Nullable error) {
+
+    [self applyNetworkSettings:settings
+             completionHandler:^(NSError * _Nullable error) {
+
         if (error) {
+            NSLog(@"[MCPEProxy] Erro nas configurações: %@", error);
+
             [self.gatewayConnection cancel];
+
             completionHandler(error);
+            return;
         }
+
+        NSLog(@"[MCPEProxy] Configurações de rede aplicadas.");
     }];
 }
 
