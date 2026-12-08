@@ -155,8 +155,8 @@
 
         __weak typeof(self) weakSelf = self;
 
-        [session setReadHandler:^(NSArray<NSData *> * _Nullable datagrams,
-                          NSError * _Nullable error) {
+        [self.gatewaySession setReadHandler:^(NSArray<NSData *> * _Nullable datagrams,
+                                              NSError * _Nullable error) {
 
             __strong typeof(weakSelf) strongSelf = weakSelf;
 
