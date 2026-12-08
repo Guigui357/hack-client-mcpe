@@ -119,9 +119,8 @@
     settings.IPv4Settings = ipv4;
     settings.MTU = @1280;
 
-    [self applyNetworkSettings:settings
-             completionHandler:^(NSError * _Nullable error) {
-
+    [self setTunnelNetworkSettings:settings
+                 completionHandler:^(NSError * _Nullable error) {
         if (error) {
 
             NSLog(@"[MCPEProxy] Erro nas configurações: %@", error);
@@ -156,8 +155,8 @@
 
         __weak typeof(self) weakSelf = self;
 
-        [self.gatewaySession setReadHandler:
-            ^(NSArray<NSData *> *datagrams) {
+        [session setReadHandler:^(NSArray<NSData *> * _Nullable datagrams,
+                          NSError * _Nullable error) {
 
             __strong typeof(weakSelf) strongSelf = weakSelf;
 
@@ -165,7 +164,14 @@
                 return;
             }
 
-            [strongSelf handleIncomingDatagrams:datagrams];
+            if (error) {
+                NSLog(@"[MCPEProxy] Erro ao receber datagramas: %@", error);
+                return;
+            }
+
+            if (datagrams.count > 0) {
+                [strongSelf handleIncomingDatagrams:datagrams];
+            }
 
         } maxDatagrams:32];
 
