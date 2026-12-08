@@ -699,6 +699,20 @@ static NSUInteger const kMaximumLogEntries = 500;
                                   summary:summary];
 }
 
+- (void)showMessage:(NSString *)message {
+    UIAlertController *alert =
+        [UIAlertController alertControllerWithTitle:@"MCPEProxy"
+                                            message:message
+                                     preferredStyle:UIAlertControllerStyleAlert];
+
+    [alert addAction:
+        [UIAlertAction actionWithTitle:@"OK"
+                                 style:UIAlertActionStyleDefault
+                               handler:nil]];
+
+    [self presentViewController:alert animated:YES completion:nil];
+}
+
 @end
 
 #pragma mark - App Delegate
