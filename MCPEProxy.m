@@ -30,7 +30,7 @@
 #pragma mark - Constants
 
 static NSString * const kPacketTunnelBundleIdentifier =
-    @"com.example.MCPEProxy.PacketTunnel"; // Ajustar ao Bundle ID da extensão.
+    @"com.guigui.MCPEProxy.PacketTunnel"; // Ajustar ao Bundle ID da extensão.
 
 static NSString * const kMCPELogDidChangeNotification =
     @"MCPEProxyLogDidChangeNotification";
