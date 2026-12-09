@@ -551,8 +551,9 @@ static NSUInteger const kMaximumLogEntries = 500;
 
     [self.vpn configureHost:host port:port gameServerIP:gameIP completion:^(NSError *error) {
         dispatch_async(dispatch_get_main_queue(), ^{
-            [self showMessage:error ? @"Erro ao salvar" : @"Configuração salva",
-                            error.localizedDescription ?: @"Preferências VPN salvas no iOS."];
+            [self showMessage:error
+                ? (error.localizedDescription ?: @"Erro ao salvar as preferências VPN.")
+                : @"Preferências VPN salvas no iOS."];        
         });
     }];
 }
